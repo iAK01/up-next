@@ -1098,8 +1098,8 @@ class UpNextManager:
             self.set_viewer(name)
 
     def _netflix_keys(self) -> list[str]:
-        """Netflix's own "Who's watching?": the profile of whoever this episode is for."""
-        return _profile_keys(self.netflix_profiles, self._person or self.viewer)
+        """Netflix's own "Who's watching?" (a list, top to bottom): whoever this is for."""
+        return _profile_keys(self.netflix_profiles, self._person or self.viewer, "up", "down")
 
     async def async_run_steps(
         self, steps: tuple, url: str, title: str, volume: float | None = None
@@ -1281,10 +1281,16 @@ def _code(key: tuple[int, int]) -> str:
     return f"S{key[0]:02d}E{key[1]:02d}"
 
 
-def _profile_keys(profiles: list[str], name: str | None) -> list[str]:
-    """Presses that pick `name` on a left-to-right profile screen (else the highlighted one)."""
+def _profile_keys(
+    profiles: list[str], name: str | None, back: str = "left", forward: str = "right"
+) -> list[str]:
+    """Presses that pick `name` on a profile screen (else the highlighted one).
+
+    All the way to the first profile, then forward to the person: the same presses
+    wherever the highlight starts.
+    """
     if name and name in profiles:
-        return ["left"] * len(profiles) + ["right"] * profiles.index(name) + ["select"]
+        return [back] * len(profiles) + [forward] * profiles.index(name) + ["select"]
     return ["select"]
 
 

@@ -777,7 +777,7 @@ async def test_netflix_picks_the_right_profile(hass: HomeAssistant, atv) -> None
     calls = await _netflix_start(hass, entry)
     keys = [c.data["command"] for c in calls["keys"]]
     i = keys.index(["up", "left"])
-    assert keys[i - 1] == ["left", "left", "right", "select"]  # Caroline on Netflix's screen
+    assert keys[i - 1] == ["up", "up", "down", "select"]  # Caroline: second on Netflix's list
 
 
 async def test_auto_adds_an_episode_that_is_playing(hass: HomeAssistant, atv) -> None:

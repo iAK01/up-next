@@ -33,8 +33,8 @@ For an Apple TV that asks "Who's watching?" when it wakes:
   added for whoever is watching, at that episode. Shows you remove stay removed.
 - **Dashboard card.** `type: custom:up-next-card` shows the posters; tap one to play.
 
-Set it up under the integration's Configure: the names in the order of the profile
-screen, left to right, and the same for Netflix.
+Set it up under the integration's Configure: the names in the order of the Apple TV's
+profile screen (left to right) and of Netflix's (top to bottom).
 
 Fork of [marijneken/up-next](https://github.com/marijneken/up-next) (MIT).
 
