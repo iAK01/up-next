@@ -7,18 +7,19 @@
     "panel_custom"
   ],
   "codeowners": [
-    "@marijneken"
+    "@marijneken",
+    "@iAK01"
   ],
   "config_flow": true,
   "dependencies": [
     "http",
     "websocket_api"
   ],
-  "documentation": "https://github.com/marijneken/up-next",
+  "documentation": "https://github.com/iAK01/up-next",
   "integration_type": "service",
   "iot_class": "cloud_polling",
-  "issue_tracker": "https://github.com/marijneken/up-next/issues",
+  "issue_tracker": "https://github.com/iAK01/up-next/issues",
   "requirements": [],
   "single_config_entry": true,
-  "version": "0.5.9"
+  "version": "0.6.0"
 }

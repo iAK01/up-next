@@ -14,16 +14,21 @@ from .const import DOMAIN
 from .manager import UpNextManager
 from .panel import async_setup_panel
 
-PLATFORMS = [Platform.BUTTON, Platform.SENSOR]
+PLATFORMS = [Platform.BUTTON, Platform.SELECT, Platform.SENSOR]
 
 type UpNextConfigEntry = ConfigEntry[UpNextManager]
 
 ATTR_SHOW = "show"
+ATTR_PERSON = "person"
 SCHEMA_PLAY = vol.Schema(
     {
         vol.Optional(ATTR_SHOW): cv.string,
         vol.Optional("list", default="main"): vol.In(["main", "secondary"]),
+        vol.Optional(ATTR_PERSON): cv.string,
     }
+)
+SCHEMA_TURN_ON = vol.Schema(
+    {vol.Optional(ATTR_PERSON): cv.string, vol.Optional("app"): cv.string}
 )
 SCHEMA_SHOW = vol.Schema({vol.Required(ATTR_SHOW): cv.string})
 SCHEMA_SET = vol.Schema(
@@ -45,11 +50,12 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     await async_setup_panel(hass)
     async def play(call: ServiceCall) -> ServiceResponse:
         mgr = _manager(hass)
+        person = call.data.get(ATTR_PERSON)
         if name := call.data.get(ATTR_SHOW):
             show = mgr.show_by_name(name)
-            nxt = await mgr.async_play(show)
+            nxt = await mgr.async_play(show, person)
         else:
-            show, nxt = await mgr.async_play_next(call.data["list"])
+            show, nxt = await mgr.async_play_next(call.data["list"], person)
         return {
             "show": show.title if show else None,
             "status": nxt.status if nxt else "nothing_new",
@@ -74,12 +80,16 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     async def refresh(call: ServiceCall) -> None:
         await _manager(hass).async_refresh_all()
 
+    async def turn_on(call: ServiceCall) -> None:
+        await _manager(hass).async_turn_on(call.data.get(ATTR_PERSON), call.data.get("app"))
+
     hass.services.async_register(
         DOMAIN, "play", play, SCHEMA_PLAY, supports_response=SupportsResponse.OPTIONAL
     )
     hass.services.async_register(DOMAIN, "set_next_episode", set_next, SCHEMA_SET)
     hass.services.async_register(DOMAIN, "mark_watched", mark_watched, SCHEMA_SHOW)
     hass.services.async_register(DOMAIN, "refresh", refresh)
+    hass.services.async_register(DOMAIN, "turn_on", turn_on, SCHEMA_TURN_ON)
     return True
 
 

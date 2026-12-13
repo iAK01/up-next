@@ -9,12 +9,20 @@
           "subscriptions": "My streaming services",
           "announce_entity": "Speaker for announcements",
           "country": "Country (for streaming availability)",
-          "language": "Language (for titles)"
+          "language": "Language (for titles)",
+          "people": "Who uses the Apple TV",
+          "profile_wait": "Wait before picking who's watching",
+          "netflix_profiles": "Netflix profiles",
+          "auto_add": "Add shows you start watching"
         },
         "data_description": {
           "subscriptions": "Episodes only play on services you tick here. Change this when your subscriptions change.",
           "country": "Two-letter code, e.g. NL.",
-          "announce_entity": "An Alexa Media player, e.g. your living room Echo. It says when there's no new episode, when it skips a show, and when a finale is coming."
+          "announce_entity": "An Alexa Media player, e.g. your living room Echo. It says when there's no new episode, when it skips a show, and when a finale is coming.",
+          "people": "Names in the order of the Apple TV's Who's watching screen, left to right, e.g. Kenneth, Caroline. Leave empty if it has no profile screen.",
+          "profile_wait": "Seconds from the Apple TV waking up to picking the person. Raise it if the pick gets missed.",
+          "netflix_profiles": "Names in the order of Netflix's Who's watching screen, left to right. Leave empty to pick whichever one is highlighted.",
+          "auto_add": "When an episode plays that isn't on a list, add it for whoever is watching. Apple TV+ and Prime Video only: Netflix doesn't say what's playing."
         }
       }
     },
@@ -35,12 +43,20 @@
           "subscriptions": "My streaming services",
           "announce_entity": "Speaker for announcements",
           "country": "Country (for streaming availability)",
-          "language": "Language (for titles)"
+          "language": "Language (for titles)",
+          "people": "Who uses the Apple TV",
+          "profile_wait": "Wait before picking who's watching",
+          "netflix_profiles": "Netflix profiles",
+          "auto_add": "Add shows you start watching"
         },
         "data_description": {
           "subscriptions": "Episodes only play on services you tick here. Change this when your subscriptions change.",
           "country": "Two-letter code, e.g. NL.",
-          "announce_entity": "An Alexa Media player, e.g. your living room Echo. It says when there's no new episode, when it skips a show, and when a finale is coming."
+          "announce_entity": "An Alexa Media player, e.g. your living room Echo. It says when there's no new episode, when it skips a show, and when a finale is coming.",
+          "people": "Names in the order of the Apple TV's Who's watching screen, left to right, e.g. Kenneth, Caroline. Leave empty if it has no profile screen.",
+          "profile_wait": "Seconds from the Apple TV waking up to picking the person. Raise it if the pick gets missed.",
+          "netflix_profiles": "Names in the order of Netflix's Who's watching screen, left to right. Leave empty to pick whichever one is highlighted.",
+          "auto_add": "When an episode plays that isn't on a list, add it for whoever is watching. Apple TV+ and Prime Video only: Netflix doesn't say what's playing."
         }
       }
     },
@@ -121,6 +137,14 @@
       },
       "play_secondary": {
         "name": "Play secondary show"
+      },
+      "play_person": {
+        "name": "Play next episode for {person}"
+      }
+    },
+    "select": {
+      "watching": {
+        "name": "Watching"
       }
     },
     "sensor": {
@@ -129,6 +153,9 @@
       },
       "up_next_secondary": {
         "name": "Up next (secondary)"
+      },
+      "up_next_person": {
+        "name": "Up next for {person}"
       }
     }
   },
@@ -144,6 +171,24 @@
         "list": {
           "name": "List",
           "description": "Which list to walk when no show is given: main or secondary."
+        },
+        "person": {
+          "name": "Person",
+          "description": "Whose list to walk, and whose profile to pick if the TV is off. Leave empty for whoever is watching."
+        }
+      }
+    },
+    "turn_on": {
+      "name": "Turn on TV",
+      "description": "Turn the TV on for someone, picking them on the Apple TV's Who's watching screen, then open an app. On a TV that's already on, it only opens the app.",
+      "fields": {
+        "person": {
+          "name": "Person",
+          "description": "Who's watching."
+        },
+        "app": {
+          "name": "App",
+          "description": "App to open, as the Apple TV names it, e.g. YouTube."
         }
       }
     },

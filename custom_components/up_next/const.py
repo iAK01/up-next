@@ -13,8 +13,31 @@ CONF_LANGUAGE: Final = "language"
 CONF_ANNOUNCE: Final = "announce_entity"
 CONF_SUBSCRIPTIONS: Final = "subscriptions"
 
+# Who watches (Apple TV "Who's watching?" screen, left to right)
+CONF_PEOPLE: Final = "people"
+CONF_PROFILE_WAIT: Final = "profile_wait"
+CONF_NETFLIX_PROFILES: Final = "netflix_profiles"
+CONF_AUTO_ADD: Final = "auto_add"
+
 DEFAULT_COUNTRY: Final = "NL"
 DEFAULT_LANGUAGE: Final = "en"
+# Seconds from the Apple TV reporting it's awake to its profile screen taking a press.
+# Measured on tvOS 26: 6 s after waking was swallowed, 12 s works every time.
+DEFAULT_PROFILE_WAIT: Final = 12
+EVERYONE: Final = "everyone"
+
+
+def parse_people(value: str | list[str] | None) -> list[str]:
+    """'Kenneth, Caroline' -> ['Kenneth', 'Caroline'] (order = left to right on screen)."""
+    if not value:
+        return []
+    items = value if isinstance(value, list) else str(value).replace("\n", ",").split(",")
+    out: list[str] = []
+    for item in items:
+        name = str(item).strip()
+        if name and name.lower() not in (p.lower() for p in out) and name.lower() != EVERYONE:
+            out.append(name)
+    return out
 
 # Show subentries
 SUBENTRY_SHOW: Final = "show"

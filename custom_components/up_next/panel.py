@@ -8,7 +8,7 @@ from typing import Any
 
 import voluptuous as vol
 
-from homeassistant.components import panel_custom, websocket_api
+from homeassistant.components import frontend, panel_custom, websocket_api
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigSubentry
 from homeassistant.core import HomeAssistant, callback
@@ -22,6 +22,7 @@ from .const import (
     CONF_LAST_WATCHED,
     CONF_TITLE,
     DOMAIN,
+    EVERYONE,
     SIGNAL_UPDATED,
     SUBENTRY_SHOW,
 )
@@ -51,7 +52,7 @@ async def async_setup_panel(hass: HomeAssistant) -> None:
         return
     hass.data[f"{DOMAIN}_panel"] = True
     for cmd in (ws_subscribe, ws_move, ws_remove, ws_play, ws_search, ws_add, ws_episodes,
-                ws_set_progress, ws_set_hold, ws_set_list, ws_set_service_volume):
+                ws_set_progress, ws_set_hold, ws_set_list, ws_set_service_volume, ws_set_who):
         websocket_api.async_register_command(hass, cmd)
     if hass.http is None:  # e.g. tests without a web server
         return
@@ -72,6 +73,12 @@ async def async_setup_panel(hass: HomeAssistant) -> None:
         )
     except Exception:  # noqa: BLE001 - frontend not loaded; the integration still works
         _LOGGER.exception("Could not add the Up Next panel to the sidebar")
+    # The dashboard card (custom:up-next-card), loaded on every dashboard.
+    card = (www / "up-next-card.js").stat().st_mtime_ns
+    try:
+        frontend.add_extra_js_url(hass, f"{URL_BASE}/up-next-card.js?v={card}")
+    except Exception:  # noqa: BLE001 - frontend not loaded; the panel still works
+        _LOGGER.exception("Could not load the Up Next dashboard card")
 
 
 def _manager(hass: HomeAssistant) -> UpNextManager | None:
@@ -91,6 +98,7 @@ def _show_dict(show: ShowTracker) -> dict[str, Any]:
     return {
         "id": show.subentry_id,
         "list": show.list_name,
+        "who": show.who,
         "hold": show.hold or "none",
         "active": mgr.is_active(show),
         "hold_text": mgr.hold_text(show),
@@ -140,6 +148,8 @@ def _snapshot(hass: HomeAssistant) -> dict[str, Any]:
         "up_next": main[0].subentry_id if main else None,
         "up_next_secondary": secondary[0].subentry_id if secondary else None,
         "subscriptions": [SERVICES[s].name for s in mgr.subscriptions],
+        "people": mgr.people,
+        "viewer": mgr.viewer,
         "volumes": [
             {"service": s, "name": SERVICES[s].name, "volume": mgr.volumes.get(s)}
             for s in mgr.subscriptions
@@ -193,6 +203,9 @@ def ws_move(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg
 def ws_remove(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
     if mgr := _require(hass, connection, msg):
         if msg["show_id"] in mgr.entry.subentries:
+            if show := mgr.shows.get(msg["show_id"]):
+                mgr.dismissed.add(show.jw_id)  # removed: never add it back by itself
+                mgr.save()
             hass.config_entries.async_remove_subentry(mgr.entry, msg["show_id"])
         connection.send_result(msg["id"])
 
@@ -202,6 +215,7 @@ def ws_remove(hass: HomeAssistant, connection: websocket_api.ActiveConnection, m
         vol.Required("type"): "up_next/play",
         vol.Optional("show_id"): str,
         vol.Optional("list", default="main"): vol.In(LIST_NAMES),
+        vol.Optional("person"): vol.Any(str, None),
     }
 )
 @websocket_api.async_response
@@ -212,10 +226,10 @@ async def ws_play(hass: HomeAssistant, connection: websocket_api.ActiveConnectio
             if show is None:
                 connection.send_error(msg["id"], "not_found", "Unknown show")
                 return
-            nxt = await mgr.async_play(show)
+            nxt = await mgr.async_play(show, msg.get("person"))
             connection.send_result(msg["id"], {"status": nxt.status})
         else:
-            show, nxt = await mgr.async_play_next(msg["list"])
+            show, nxt = await mgr.async_play_next(msg["list"], msg.get("person"))
             connection.send_result(
                 msg["id"], {"status": nxt.status if nxt else "nothing_new",
                             "show": show.title if show else None}
@@ -302,6 +316,7 @@ def _key(value: str | None) -> tuple[int, int] | None:
         vol.Optional("next"): vol.Any(str, None),
         vol.Optional("list", default="main"): vol.In(LIST_NAMES),
         vol.Optional("hold", default="auto"): vol.In(HOLDS),
+        vol.Optional("who"): vol.Any(str, None),
     }
 )
 @websocket_api.async_response
@@ -334,6 +349,9 @@ async def ws_add(hass: HomeAssistant, connection: websocket_api.ActiveConnection
         extra["list"] = msg["list"]
     if msg["hold"] != "none":
         extra["hold"] = msg["hold"]
+    if (who := msg.get("who")) and who != EVERYONE and who in mgr.people:
+        extra["who"] = who
+    mgr.dismissed.discard(msg["jw_id"])  # added back by hand: fine again
     if extra:
         mgr.progress.setdefault(sub.subentry_id, {}).update(extra)
         await mgr.async_save_now()
@@ -408,5 +426,20 @@ async def ws_set_service_volume(
     if not (mgr := _require(hass, connection, msg)):
         return
     mgr.set_service_volume(msg["service"], msg["volume"])
+    await mgr.async_save_now()
+    connection.send_result(msg["id"])
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): "up_next/set_who", vol.Required("show_id"): str, vol.Required("who"): str}
+)
+@websocket_api.async_response
+async def ws_set_who(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+    if not (mgr := _require(hass, connection, msg)):
+        return
+    if (show := mgr.shows.get(msg["show_id"])) is None:
+        connection.send_error(msg["id"], "not_found", "Unknown show")
+        return
+    mgr.set_who(show, msg["who"])
     await mgr.async_save_now()
     connection.send_result(msg["id"])

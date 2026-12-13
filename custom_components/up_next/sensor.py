@@ -7,6 +7,7 @@ from typing import Any
 from homeassistant.components.sensor import SensorEntity
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.util import slugify
 
 from . import UpNextConfigEntry
 from .entity import UpNextEntity
@@ -18,8 +19,10 @@ async def async_setup_entry(
     entry: UpNextConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
+    mgr = entry.runtime_data
     async_add_entities(
-        [UpNextSensor(entry.runtime_data), UpNextSensor(entry.runtime_data, "secondary")]
+        [UpNextSensor(mgr), UpNextSensor(mgr, "secondary")]
+        + [UpNextSensor(mgr, person=p) for p in mgr.people]
     )
 
 
@@ -27,15 +30,25 @@ class UpNextSensor(UpNextEntity, SensorEntity):
     _attr_translation_key = "up_next"
     _attr_icon = "mdi:television-play"
 
-    def __init__(self, manager: UpNextManager, list_name: str = "main") -> None:
-        super().__init__(manager, "up_next" if list_name == "main" else f"up_next_{list_name}")
+    def __init__(
+        self, manager: UpNextManager, list_name: str = "main", person: str | None = None
+    ) -> None:
+        if person:
+            key = f"up_next_person_{slugify(person)}"
+        else:
+            key = "up_next" if list_name == "main" else f"up_next_{list_name}"
+        super().__init__(manager, key)
         self._list = list_name
-        if list_name != "main":
+        self._person = person
+        if person:
+            self._attr_translation_key = "up_next_person"
+            self._attr_translation_placeholders = {"person": person}
+        elif list_name != "main":
             self._attr_translation_key = f"up_next_{list_name}"
 
     @property
     def native_value(self) -> str:
-        found = self.manager.up_next(self._list)
+        found = self.manager.up_next(self._list, self._person)
         if not found:
             return "Nothing new"
         show, nxt = found
@@ -44,7 +57,7 @@ class UpNextSensor(UpNextEntity, SensorEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        found = self.manager.up_next(self._list)
+        found = self.manager.up_next(self._list, self._person)
         attrs: dict[str, Any] = {}
         if found:
             show, nxt = found
@@ -59,7 +72,7 @@ class UpNextSensor(UpNextEntity, SensorEntity):
             )
         attrs["queue"] = [
             {"show": s.title, "status": s.next().status, "next": s.status_line()}
-            for s in self.manager.list_queue(self._list)
+            for s in self.manager.list_queue(self._list, self._person)
             if not s.on_break()
         ]
         return attrs

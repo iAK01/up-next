@@ -19,6 +19,25 @@ Apple TV, with one button press (or one Alexa routine).
 Supported services on the Apple TV: **Apple TV+**, **Prime Video** and **Netflix**
 (Netflix through the app's search, as it ignores deep links).
 
+## Who's watching (this fork)
+
+For an Apple TV that asks "Who's watching?" when it wakes:
+
+- **Turn on for someone.** `up_next.turn_on` wakes the Apple TV, waits for the profile
+  screen, picks the person, and can open an app. It never turns anything off, and on a TV
+  that's already on it only opens the app.
+- **One list each.** Every show is on everyone's list, or one person's. Play, the sensors
+  and the buttons use the list of whoever is watching (or the person you name).
+- **Netflix profiles.** Netflix picks the profile of whoever the episode is for.
+- **Adds what you watch.** An Apple TV+ or Prime Video episode that isn't on a list gets
+  added for whoever is watching, at that episode. Shows you remove stay removed.
+- **Dashboard card.** `type: custom:up-next-card` shows the posters; tap one to play.
+
+Set it up under the integration's Configure: the names in the order of the profile
+screen, left to right, and the same for Netflix.
+
+Fork of [marijneken/up-next](https://github.com/marijneken/up-next) (MIT).
+
 ## Requirements
 
 - Home Assistant 2026.8 or newer

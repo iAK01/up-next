@@ -1,6 +1,6 @@
 import json
-main_data = {"media_player": "Apple TV", "subscriptions": "My streaming services", "announce_entity": "Speaker for announcements", "country": "Country (for streaming availability)", "language": "Language (for titles)"}
-main_desc = {"subscriptions": "Episodes only play on services you tick here. Change this when your subscriptions change.", "country": "Two-letter code, e.g. NL.", "announce_entity": "An Alexa Media player, e.g. your living room Echo. It says when there's no new episode, when it skips a show, and when a finale is coming."}
+main_data = {"media_player": "Apple TV", "subscriptions": "My streaming services", "announce_entity": "Speaker for announcements", "country": "Country (for streaming availability)", "language": "Language (for titles)", "people": "Who uses the Apple TV", "profile_wait": "Wait before picking who's watching", "netflix_profiles": "Netflix profiles", "auto_add": "Add shows you start watching"}
+main_desc = {"subscriptions": "Episodes only play on services you tick here. Change this when your subscriptions change.", "country": "Two-letter code, e.g. NL.", "announce_entity": "An Alexa Media player, e.g. your living room Echo. It says when there's no new episode, when it skips a show, and when a finale is coming.", "people": "Names in the order of the Apple TV's Who's watching screen, left to right, e.g. Kenneth, Caroline. Leave empty if it has no profile screen.", "profile_wait": "Seconds from the Apple TV waking up to picking the person. Raise it if the pick gets missed.", "netflix_profiles": "Names in the order of Netflix's Who's watching screen, left to right. Leave empty to pick whichever one is highlighted.", "auto_add": "When an episode plays that isn't on a list, add it for whoever is watching. Apple TV+ and Prime Video only: Netflix doesn't say what's playing."}
 errors = {"no_remote": "This Apple TV has no remote entity. Enable its remote entity in Home Assistant first.", "no_subscriptions": "Pick at least one streaming service."}
 progress = {"description": "{title} streams on: {where}.", "data": {"start": "Where are you?"}}
 s = {
@@ -29,11 +29,13 @@ s = {
    "latest": "Play the latest released episode next",
    "custom": "A specific episode…"}}},
  "entity": {
-   "button": {"play_up_next": {"name": "Play next episode"}, "play_secondary": {"name": "Play secondary show"}},
-   "sensor": {"up_next": {"name": "Up next"}, "up_next_secondary": {"name": "Up next (secondary)"}}
+   "button": {"play_up_next": {"name": "Play next episode"}, "play_secondary": {"name": "Play secondary show"}, "play_person": {"name": "Play next episode for {person}"}},
+   "select": {"watching": {"name": "Watching"}},
+   "sensor": {"up_next": {"name": "Up next"}, "up_next_secondary": {"name": "Up next (secondary)"}, "up_next_person": {"name": "Up next for {person}"}}
  },
  "services": {
-   "play": {"name": "Play next episode", "description": "Play the next episode: of the given show, or of the highest-priority show in the queue that has a new one.", "fields": {"show": {"name": "Show", "description": "Show title; leave empty to walk the queue."}, "list": {"name": "List", "description": "Which list to walk when no show is given: main or secondary."}}},
+   "play": {"name": "Play next episode", "description": "Play the next episode: of the given show, or of the highest-priority show in the queue that has a new one.", "fields": {"show": {"name": "Show", "description": "Show title; leave empty to walk the queue."}, "list": {"name": "List", "description": "Which list to walk when no show is given: main or secondary."}, "person": {"name": "Person", "description": "Whose list to walk, and whose profile to pick if the TV is off. Leave empty for whoever is watching."}}},
+   "turn_on": {"name": "Turn on TV", "description": "Turn the TV on for someone, picking them on the Apple TV's Who's watching screen, then open an app. On a TV that's already on, it only opens the app.", "fields": {"person": {"name": "Person", "description": "Who's watching."}, "app": {"name": "App", "description": "App to open, as the Apple TV names it, e.g. YouTube."}}},
    "set_next_episode": {"name": "Set next episode", "description": "Choose which episode of a show plays next.", "fields": {"show": {"name": "Show", "description": "Show title."}, "season": {"name": "Season", "description": "Season number."}, "episode": {"name": "Episode", "description": "Episode number."}}},
    "mark_watched": {"name": "Mark watched", "description": "Mark a show's next episode as watched.", "fields": {"show": {"name": "Show", "description": "Show title."}}},
    "refresh": {"name": "Refresh", "description": "Re-fetch episode lists and air dates."}

@@ -663,3 +663,188 @@ async def test_netflix_typing_survives_flickering_focus(hass: HomeAssistant, atv
     hass.services.async_register("apple_tv", "set_keyboard_text", flaky)
     await entry.runtime_data.async_play(tracker(entry, "Silo"))
     assert tries == ["Silo", "Silo", "Silo"]  # failed, typed, typed again
+
+
+# ---- people: "Who's watching?", one list each, Netflix profiles, adding what's playing ----
+
+PEOPLE = {"people": ["Kenneth", "Caroline"], "profile_wait": 12,
+          "netflix_profiles": ["Kenneth", "Caroline"], "auto_add": True}
+
+
+async def setup_people(hass: HomeAssistant, subs: list, **extra) -> MockConfigEntry:  # noqa: ANN001
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={"media_player": "media_player.atv", "remote": "remote.atv", "country": "IE",
+              "language": "en", "subscriptions": ["netflix", "amazonprimevideo", "appletvplus"],
+              **PEOPLE, **extra},
+        subentries_data=subs,
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    return entry
+
+
+def asleep_tv(hass: HomeAssistant, wake_after: int = 1) -> dict:
+    """Apple TV asleep; wakes on the `wake_after`-th turn_on (earlier ones get ignored)."""
+    hass.states.async_set("media_player.atv", "off", {})
+    calls = {"on": [], "keys": [], "source": []}
+
+    async def turn_on(call):  # noqa: ANN001
+        calls["on"].append(call)
+        if len(calls["on"]) >= wake_after:
+            hass.states.async_set("media_player.atv", "paused", {"app_id": "com.google.ios.youtube"})
+
+    async def keys(call):  # noqa: ANN001
+        calls["keys"].append(call.data["command"])
+
+    async def source(call):  # noqa: ANN001
+        calls["source"].append(call.data["source"])
+
+    hass.services.async_register("media_player", "turn_on", turn_on)
+    hass.services.async_register("remote", "send_command", keys)
+    hass.services.async_register("media_player", "select_source", source)
+    return calls
+
+
+async def test_turn_on_picks_the_person_then_opens_the_app(hass: HomeAssistant, atv) -> None:
+    entry = await setup_people(hass, [])
+    calls = asleep_tv(hass, wake_after=3)  # just gone to sleep: first two wakes ignored
+    sleeps = []
+
+    async def fake_sleep(sec):  # noqa: ANN001
+        sleeps.append(sec)
+
+    with patch("custom_components.up_next.manager.asyncio.sleep", fake_sleep):
+        await hass.services.async_call(DOMAIN, "turn_on", {"person": "caroline", "app": "YouTube"},
+                                       blocking=True)
+    assert len(calls["on"]) == 3
+    assert calls["keys"] == [["left", "left", "right", "select"]]  # all the way left, one right
+    assert 12 in sleeps  # waited for the profile screen before pressing
+    assert calls["source"] == ["YouTube"]
+    assert entry.runtime_data.viewer == "Caroline"
+    assert hass.states.get("select.up_next_watching").state == "Caroline"
+
+
+async def test_turn_on_never_presses_arrows_on_an_awake_tv(hass: HomeAssistant, atv) -> None:
+    await setup_people(hass, [])
+    calls = asleep_tv(hass)
+    hass.states.async_set("media_player.atv", "playing", {"app_id": "com.google.ios.youtube"})
+    await hass.services.async_call(DOMAIN, "turn_on", {"person": "Kenneth", "app": "Netflix"},
+                                   blocking=True)
+    assert calls["on"] == [] and calls["keys"] == []
+    assert calls["source"] == ["Netflix"]
+
+
+async def test_turn_on_unknown_person_fails(hass: HomeAssistant, atv) -> None:
+    await setup_people(hass, [])
+    asleep_tv(hass)
+    with pytest.raises(HomeAssistantError):
+        await hass.services.async_call(DOMAIN, "turn_on", {"person": "Bob"}, blocking=True)
+
+
+async def test_play_from_sleep_picks_the_person_and_uses_their_list(hass: HomeAssistant, atv) -> None:
+    entry = await setup_people(hass, [sub("Silo", "ts2", [1, 1]), sub("Ted Lasso", "ts1", [1, 3])])
+    mgr = entry.runtime_data
+    mgr.set_who(tracker(entry, "Silo"), "Caroline")  # Silo is Caroline's; Ted Lasso is everyone's
+    assert [s.title for s in mgr.list_queue("main", "Kenneth")] == ["Ted Lasso"]
+    assert [s.title for s in mgr.list_queue("main", "Caroline")] == ["Silo", "Ted Lasso"]
+    calls = asleep_tv(hass)
+    play = async_mock_service(hass, "media_player", "play_media")
+    await hass.services.async_call("button", "press",
+                                   {"entity_id": "button.up_next_play_next_episode_for_kenneth"},
+                                   blocking=True)
+    assert play[0].data["media_content_id"].endswith("playableId=B001")  # Ted Lasso, not Silo
+    assert calls["keys"][0] == ["left", "left", "select"]  # Kenneth's profile first
+    assert calls["keys"][1] == ["select"]  # then Apple TV+'s own Play
+    assert mgr.viewer == "Kenneth"
+    assert hass.states.get("sensor.up_next_up_next_for_caroline").state == "Silo S01E02"
+    assert hass.states.get("sensor.up_next_up_next_for_kenneth").state == "Ted Lasso S02E01"
+
+
+async def test_play_without_person_uses_whoever_is_watching(hass: HomeAssistant, atv) -> None:
+    entry = await setup_people(hass, [sub("Silo", "ts2", [1, 1]), sub("Ted Lasso", "ts1", [1, 3])])
+    mgr = entry.runtime_data
+    mgr.set_who(tracker(entry, "Silo"), "Caroline")
+    mgr.set_viewer("Kenneth")
+    found = mgr.up_next("main", mgr.listener(None))
+    assert found and found[0].title == "Ted Lasso"
+
+
+async def test_netflix_picks_the_right_profile(hass: HomeAssistant, atv) -> None:
+    entry = await setup_people(hass, [sub("Silo", "ts2", [1, 1])])
+    entry.runtime_data.set_viewer("Caroline")
+    calls = await _netflix_start(hass, entry)
+    keys = [c.data["command"] for c in calls["keys"]]
+    i = keys.index(["up", "left"])
+    assert keys[i - 1] == ["left", "left", "right", "select"]  # Caroline on Netflix's screen
+
+
+async def test_auto_adds_an_episode_that_is_playing(hass: HomeAssistant, atv) -> None:
+    entry = await setup_people(hass, [sub("Silo", "ts2", [1, 2])])
+    entry.runtime_data.set_viewer("Kenneth")
+    found = [SearchResult("ts1", "Ted Lasso", 2020, "tt1", {"appletvplus": "Apple TV+"})]
+    with patch("custom_components.up_next.api.Catalog.search", AsyncMock(return_value=found)):
+        hass.states.async_set("media_player.atv", "playing", {
+            "app_id": "com.apple.TVWatchList", "media_title": "Back",
+            "media_series_title": "Ted Lasso", "media_season": 2, "media_episode": 1})
+        await hass.async_block_till_done(wait_background_tasks=True)
+    entry = hass.config_entries.async_get_entry(entry.entry_id)
+    show = tracker(entry, "Ted Lasso")
+    assert show.in_progress == (2, 1)
+    assert show.last_watched == (1, 3)
+    assert show.who == "Kenneth"
+
+
+async def test_auto_add_leaves_movies_and_removed_shows_alone(hass: HomeAssistant, atv, hass_ws_client) -> None:
+    entry = await setup_people(hass, [sub("Ted Lasso", "ts1", [1, 3]), sub("Silo", "ts2", [1, 2])])
+    search = AsyncMock(return_value=[SearchResult("ts1", "Ted Lasso", 2020, "tt1", {})])
+    ws = await hass_ws_client(hass)
+    await ws.send_json({"id": 1, "type": "up_next/remove",
+                        "show_id": tracker(entry, "Ted Lasso").subentry_id})
+    assert (await ws.receive_json())["success"]
+    await hass.async_block_till_done()
+    assert entry.runtime_data.dismissed == {"ts1"}
+    with patch("custom_components.up_next.api.Catalog.search", search):
+        # a movie: no season/episode -> not even looked up
+        hass.states.async_set("media_player.atv", "playing", {
+            "app_id": "com.apple.TVWatchList", "media_title": "Godzilla"})
+        await hass.async_block_till_done(wait_background_tasks=True)
+        assert search.await_count == 0
+        # removed by hand: looked up, but not added back
+        hass.states.async_set("media_player.atv", "playing", {
+            "app_id": "com.apple.TVWatchList", "media_series_title": "Ted Lasso",
+            "media_title": "Back", "media_season": 2, "media_episode": 1})
+        await hass.async_block_till_done(wait_background_tasks=True)
+    assert [s.title for s in entry.runtime_data.shows.values()] == ["Silo"]
+
+
+async def test_snapshot_people_and_set_who(hass: HomeAssistant, atv, hass_ws_client) -> None:
+    entry = await setup_people(hass, [sub("Ted Lasso", "ts1", [1, 3])])
+    sid = tracker(entry, "Ted Lasso").subentry_id
+    ws = await hass_ws_client(hass)
+    await ws.send_json({"id": 1, "type": "up_next/set_who", "show_id": sid, "who": "Caroline"})
+    assert (await ws.receive_json())["success"]
+    await ws.send_json({"id": 2, "type": "up_next/subscribe"})
+    await ws.receive_json()
+    snap = (await ws.receive_json())["event"]
+    assert snap["people"] == ["Kenneth", "Caroline"]
+    assert snap["shows"][0]["who"] == "Caroline"
+    await ws.send_json({"id": 3, "type": "up_next/set_who", "show_id": sid, "who": "everyone"})
+    while (res := await ws.receive_json())["id"] != 3 or res["type"] != "result":
+        pass
+    assert tracker(entry, "Ted Lasso").who == "everyone"
+
+
+async def test_options_flow_people(hass: HomeAssistant, atv) -> None:
+    entry = await setup(hass, [])
+    flow = await hass.config_entries.options.async_init(entry.entry_id)
+    flow = await hass.config_entries.options.async_configure(flow["flow_id"], {
+        "media_player": "media_player.atv", "subscriptions": ["netflix"], "country": "ie",
+        "language": "en", "people": " Kenneth ,Caroline,, kenneth", "profile_wait": 9,
+        "netflix_profiles": "", "auto_add": False})
+    assert flow["type"] == "create_entry"
+    assert flow["data"]["people"] == ["Kenneth", "Caroline"]
+    assert flow["data"]["profile_wait"] == 9
+    await hass.async_block_till_done()
+    assert hass.states.get("select.up_next_watching") is not None

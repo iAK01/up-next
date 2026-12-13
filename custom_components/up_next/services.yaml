@@ -11,6 +11,20 @@ play:
           options:
             - main
             - secondary
+    person:
+      example: Kenneth
+      selector:
+        text:
+turn_on:
+  fields:
+    person:
+      example: Kenneth
+      selector:
+        text:
+    app:
+      example: YouTube
+      selector:
+        text:
 set_next_episode:
   fields:
     show:

@@ -10,7 +10,7 @@ import re
 from typing import Any
 
 from homeassistant.components import persistent_notification
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigEntry, ConfigSubentry
 from homeassistant.const import ATTR_ENTITY_ID
 from homeassistant.core import Event, EventStateChangedData, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
@@ -28,12 +28,17 @@ from homeassistant.util import dt as dt_util
 from .api import Catalog, CatalogError, Episode, ShowData
 from .const import (
     CONF_ANNOUNCE,
+    CONF_AUTO_ADD,
     CONF_COUNTRY,
     CONF_EPISODE,
+    CONF_IMDB_ID,
     CONF_JW_ID,
     CONF_LANGUAGE,
     CONF_LAST_WATCHED,
     CONF_MEDIA_PLAYER,
+    CONF_NETFLIX_PROFILES,
+    CONF_PEOPLE,
+    CONF_PROFILE_WAIT,
     CONF_REMOTE,
     CONF_SEASON,
     CONF_SERVICE,
@@ -41,11 +46,14 @@ from .const import (
     CONF_TITLE,
     DEFAULT_COUNTRY,
     DEFAULT_LANGUAGE,
+    DEFAULT_PROFILE_WAIT,
     DOMAIN,
+    EVERYONE,
     REFRESH_HOURS,
     SIGNAL_UPDATED,
     SUBENTRY_SHOW,
     WATCHED_FRACTION,
+    parse_people,
 )
 from .schedule import NEVER, Lane, Plan, latest_start
 from .services_catalog import CLOSE_FRONT_APP, SERVICES, Service, service_for
@@ -58,6 +66,12 @@ SESSION_WINDOW = timedelta(hours=4)
 # A show with nothing out and nothing due within this many days is "on a break".
 BREAK_DAYS = 14
 WAKE_SETTLE = 3  # seconds after waking the Apple TV (home screen + TV input switch)
+# Waking an Apple TV that has only just gone to sleep is ignored: try again a few times.
+WAKE_TRIES = 6
+WAKE_TRY_WAIT = 6  # seconds per try
+HOME_SETTLE = 4  # seconds after picking a profile, for that profile's home screen to load
+PROFILE_KEY_DELAY = 0.5  # seconds between presses on a profile screen
+ASLEEP = ("off", "standby")
 # Apps that report nothing (Netflix): count playing time against the episode's length.
 DEFAULT_RUNTIME = 45  # minutes, when the catalog doesn't know
 STEP_TIMEOUT = 25  # seconds; a stuck Apple TV call must not block the play button forever
@@ -107,6 +121,7 @@ class ShowTracker:
         self.refreshed: datetime | None = None
         self.error: str | None = None
         progress = manager.progress.setdefault(subentry_id, {})
+        progress["jw"] = self.jw_id  # so a removed show is never added back automatically
         if "service" not in progress and data.get(CONF_SERVICE):
             progress["service"] = data[CONF_SERVICE]
         if "last_watched" not in progress and "start" not in progress:
@@ -143,6 +158,17 @@ class ShowTracker:
     @property
     def list_name(self) -> str:
         return self._p.get("list", LIST_MAIN)
+
+    @property
+    def who(self) -> str:
+        """Whose list the show is on: a person's name, or everyone."""
+        who = self._p.get("who")
+        if not who or who not in self.manager.people:
+            return EVERYONE  # also when that person was taken out of the settings
+        return who
+
+    def is_for(self, person: str | None) -> bool:
+        return person is None or self.who in (EVERYONE, person)
 
     @property
     def hold(self) -> str | None:
@@ -400,15 +426,7 @@ class ShowTracker:
             if svc_key != self.service_key:
                 return None
             return (0, 0) if not title else None
-        if attrs.get("media_season") and attrs.get("media_episode"):
-            try:
-                return (int(attrs["media_season"]), int(attrs["media_episode"]))
-            except ValueError:
-                pass
-        for text in (attrs.get("media_artist"), attrs.get("media_album_name"), title):
-            if text and (m := _EP_RE.search(str(text)) or _SXE_RE.search(str(text))):
-                return (int(m.group(1)), int(m.group(2)))
-        return (0, 0)  # it's this show, episode unknown
+        return reported_episode(attrs) or (0, 0)  # (0, 0): this show, episode unknown
 
     @callback
     def observe(self, attrs: dict[str, Any], playing: bool) -> bool:
@@ -448,6 +466,20 @@ def _norm(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", text.lower())
 
 
+def reported_episode(attrs: dict[str, Any]) -> tuple[int, int] | None:
+    """Season and episode from now-playing info, if the app says."""
+    if attrs.get("media_season") and attrs.get("media_episode"):
+        try:
+            return (int(attrs["media_season"]), int(attrs["media_episode"]))
+        except ValueError:
+            pass
+    title = attrs.get("media_title")
+    for text in (attrs.get("media_artist"), attrs.get("media_album_name"), title):
+        if text and (m := _EP_RE.search(str(text)) or _SXE_RE.search(str(text))):
+            return (int(m.group(1)), int(m.group(2)))
+    return None
+
+
 def _same_show(show: str, reported: str) -> bool:
     if not reported:
         return False
@@ -468,6 +500,15 @@ class UpNextManager:
         self.subscriptions: list[str] = [
             s for s in opts.get(CONF_SUBSCRIPTIONS, list(SERVICES)) if s in SERVICES
         ]
+        # Apple TV profile screen, left to right (empty: no profile screen to get past)
+        self.people: list[str] = parse_people(opts.get(CONF_PEOPLE))
+        self.netflix_profiles: list[str] = parse_people(opts.get(CONF_NETFLIX_PROFILES))
+        self.profile_wait: float = float(opts.get(CONF_PROFILE_WAIT, DEFAULT_PROFILE_WAIT))
+        self.auto_add: bool = bool(opts.get(CONF_AUTO_ADD, True))
+        self.viewer: str | None = None  # who's watching (picked when the TV was turned on)
+        self.dismissed: set[str] = set()  # catalog ids of shows you removed
+        self._auto_tried: set[str] = set()
+        self._person: str | None = None  # whose episode the current launch is for
         self.catalog = Catalog(
             async_get_clientsession(hass),
             opts.get(CONF_COUNTRY, DEFAULT_COUNTRY),
@@ -493,6 +534,8 @@ class UpNextManager:
         self.progress = stored.get("progress", {})
         self.last_started = stored.get("last_started")
         self.volumes = {k: v for k, v in stored.get("volumes", {}).items() if k in SERVICES}
+        self.viewer = stored.get("viewer") if stored.get("viewer") in self.people else None
+        self.dismissed = set(stored.get("dismissed", []))
         for p in self.progress.values():  # <= 0.5.7: per-show volume learning
             for old in ("volume", "volume_mode", "volume_ep"):
                 p.pop(old, None)
@@ -501,7 +544,8 @@ class UpNextManager:
                 self.shows[sub.subentry_id] = ShowTracker(self, sub.subentry_id, dict(sub.data))
         for sid in list(self.progress):  # forget removed shows
             if sid not in self.shows:
-                self.progress.pop(sid)
+                if jw := self.progress.pop(sid).get("jw"):
+                    self.dismissed.add(jw)  # removed by hand: don't add it back
         order = [s for s in stored.get("order", []) if s in self.shows]
         if not order and stored.get("favorite") in self.shows:  # v0.1
             order = [stored["favorite"]]
@@ -545,6 +589,8 @@ class UpNextManager:
             "order": self.order,
             "last_started": self.last_started,
             "volumes": self.volumes,
+            "viewer": self.viewer,
+            "dismissed": sorted(self.dismissed),
         }
 
     async def async_save_now(self) -> None:
@@ -624,10 +670,37 @@ class UpNextManager:
         """All shows, main list first."""
         return self.list_queue(LIST_MAIN) + self.list_queue(LIST_SECONDARY)
 
-    def list_queue(self, name: str) -> list[ShowTracker]:
+    def list_queue(self, name: str, person: str | None = None) -> list[ShowTracker]:
         return [
-            self.shows[s] for s in self.order if s in self.shows and self.shows[s].list_name == name
+            self.shows[s] for s in self.order
+            if s in self.shows and self.shows[s].list_name == name and self.shows[s].is_for(person)
         ]
+
+    # ---- people -----------------------------------------------------------
+    def resolve(self, person: str | None) -> str | None:
+        """A configured person's name (any capitalisation); None for no one in particular."""
+        if not person or not self.people:
+            return None
+        for name in self.people:
+            if name.lower() == person.strip().lower():
+                return name
+        raise HomeAssistantError(f"Unknown person: {person}")
+
+    def listener(self, person: str | None) -> str | None:
+        """Whose list to use: the person asked for, else whoever is watching."""
+        return self.resolve(person) or (self.viewer if self.people else None)
+
+    def set_viewer(self, person: str | None) -> None:
+        name = self.resolve(person)
+        if name != self.viewer:
+            self.viewer = name
+            self.save()
+            self.notify()
+
+    def set_who(self, show: ShowTracker, who: str | None) -> None:
+        name = None if not who or who == EVERYONE else self.resolve(who)
+        show._set(who=name)
+        self.notify()
 
     # ---- hold / auto-start ------------------------------------------------
     def is_active(self, show: ShowTracker, today: date | None = None) -> bool:
@@ -724,9 +797,11 @@ class UpNextManager:
                 return show
         raise HomeAssistantError(f"Unknown show: {name}")
 
-    def up_next(self, name: str = LIST_MAIN) -> tuple[ShowTracker, Next] | None:
+    def up_next(
+        self, name: str = LIST_MAIN, person: str | None = None
+    ) -> tuple[ShowTracker, Next] | None:
         """Highest-priority active show in a list with something to play."""
-        for show in self.list_queue(name):
+        for show in self.list_queue(name, person):
             if not self.is_active(show):
                 continue
             nxt = show.next()
@@ -747,12 +822,72 @@ class UpNextManager:
         for show in self.shows.values():
             show.seen = None
             changed |= show.observe(attrs, new.state == "playing")
+        if new.state == "playing" and self.auto_add and not any(
+            s.seen for s in self.shows.values()
+        ):
+            self.entry.async_create_background_task(
+                self.hass, self._auto_add(attrs), f"{DOMAIN} auto-add"
+            )
         if new.state == "playing":
             blind = [s for s in self.shows.values() if s.seen and s.blind and s.in_progress]
             if len(blind) == 1:
                 self._clock = (blind[0].subentry_id, dt_util.utcnow())
         if changed:
             self.notify()
+
+    async def _auto_add(self, attrs: dict[str, Any]) -> None:
+        """Something we don't track is playing: add it if it's an episode of a show.
+
+        Only when the app says which episode (so movies, trailers and apps that report
+        nothing are left alone), never a show you removed, and onto the list of whoever
+        is watching.
+        """
+        app = attrs.get("app_id")
+        svc_key = next((k for k, s in SERVICES.items() if app in s.bundle_ids), None)
+        key = reported_episode(attrs)
+        if svc_key is None or key is None:
+            return
+        name = str(attrs.get("media_series_title") or attrs.get("media_title") or "").strip()
+        norm = _norm(name)
+        if not norm or _EP_RE.search(name) or _SXE_RE.search(name) or norm in self._auto_tried:
+            return
+        self._auto_tried.add(norm)
+        try:
+            results = await self.catalog.search(name)
+            match = next((r for r in results if _norm(r.title) == norm), None)
+            if match is None:
+                return
+            have = {sub.data.get(CONF_JW_ID) for sub in self.entry.subentries.values()}
+            if match.jw_id in have or match.jw_id in self.dismissed:
+                return
+            data = await self.catalog.show(match.jw_id)
+        except CatalogError as err:
+            self._auto_tried.discard(norm)  # try again next time it plays
+            _LOGGER.debug("Couldn't look up %s: %s", name, err)
+            return
+        prev = data.before(key)
+        sub = ConfigSubentry(
+            data={
+                CONF_TITLE: match.title,
+                CONF_JW_ID: match.jw_id,
+                CONF_IMDB_ID: match.imdb_id,
+                CONF_LAST_WATCHED: [prev.season, prev.episode] if prev else None,
+            },
+            subentry_type=SUBENTRY_SHOW,
+            title=match.title,
+            unique_id=None,
+        )
+        seed: dict[str, Any] = {
+            "in_progress": list(key),
+            "started_at": dt_util.utcnow().isoformat(),
+            "service": svc_key,
+        }
+        if self.people and self.viewer:
+            seed["who"] = self.viewer
+        self.progress[sub.subentry_id] = seed
+        await self.async_save_now()
+        _LOGGER.info("Added %s (%s) from what's playing", match.title, _code(key))
+        self.hass.config_entries.async_add_subentry(self.entry, sub)
 
     @callback
     def _stop_clock(self, restart: bool = False) -> bool:
@@ -780,18 +915,19 @@ class UpNextManager:
             await asyncio.gather(*(s.refresh(force=True) for s in stale))
 
     async def async_play_next(
-        self, name: str = LIST_MAIN
+        self, name: str = LIST_MAIN, person: str | None = None
     ) -> tuple[ShowTracker | None, Next | None]:
         """Walk a list top-down; play the first new episode."""
+        person = self.listener(person)
         async with self._play_lock:
-            queue = self.list_queue(name)
+            queue = self.list_queue(name, person)
             if not queue:
                 which = "secondary list" if name == LIST_SECONDARY else "Up Next list"
                 await self.async_announce(f"There are no shows in your {which}.")
                 return None, None
             await self._fresh(queue)
             self.plan()
-            found = self.up_next(name)
+            found = self.up_next(name, person)
             if found is None:
                 await self.async_announce(self._nothing_message(queue))
                 return None, None
@@ -800,21 +936,43 @@ class UpNextManager:
                 s for s in queue[: queue.index(show)]
                 if self.is_active(s) and not s.on_break()
             ]
-            await self._start(show, nxt, skipped)
+            await self._start(show, nxt, skipped, person)
             return show, nxt
 
-    async def async_play(self, show: ShowTracker) -> Next:
+    async def async_play(self, show: ShowTracker, person: str | None = None) -> Next:
         """Play the next episode of one specific show."""
+        person = self.listener(person)
         async with self._play_lock:
             await self._fresh([show])
             nxt = show.next()
             if nxt.status != STATUS_AVAILABLE or not nxt.url:
                 await self.async_announce(_explain(show, nxt))
                 return nxt
-            await self._start(show, nxt, [])
+            await self._start(show, nxt, [], person)
             return nxt
 
-    async def _start(self, show: ShowTracker, nxt: Next, skipped: list[ShowTracker]) -> None:
+    async def async_turn_on(self, person: str | None = None, app: str | None = None) -> None:
+        """Turn the TV on for someone (gets past "Who's watching?"), then open an app.
+
+        Never turns anything off, and never presses arrows once the Apple TV is awake:
+        the profile screen only shows on wake, so on an awake TV only the app opens.
+        """
+        person = self.resolve(person)
+        async with self._play_lock:
+            state = self.hass.states.get(self.media_player)
+            if state is None or state.state == "unavailable":
+                raise HomeAssistantError(f"{self.media_player} is unavailable")
+            if state.state in ASLEEP:
+                await self._wake(state.state, person)
+            if app:
+                await self.hass.services.async_call(
+                    "media_player", "select_source",
+                    {ATTR_ENTITY_ID: self.media_player, "source": app}, blocking=True,
+                )
+
+    async def _start(
+        self, show: ShowTracker, nxt: Next, skipped: list[ShowTracker], person: str | None = None
+    ) -> None:
         assert nxt.episode and nxt.url and nxt.service
         notes = []
         notes.extend(self._take_comebacks())
@@ -848,6 +1006,7 @@ class UpNextManager:
         self.last_started = show.subentry_id
         self.save()
         self.notify()
+        self._person = person
         try:
             await self._launch(nxt.service, nxt.url, show.title)
         except (HomeAssistantError, TimeoutError) as err:
@@ -858,6 +1017,8 @@ class UpNextManager:
                 f"It's {nxt.episode.code}, if you want to start it yourself."
             )
             raise HomeAssistantError(f"Couldn't start {show.title}: {err}") from err
+        finally:
+            self._person = None
 
     def _nothing_message(self, queue: list[ShowTracker]) -> str:
         upcoming = []
@@ -887,27 +1048,58 @@ class UpNextManager:
         state = self.hass.states.get(self.media_player)
         if state is None or state.state == "unavailable":
             raise HomeAssistantError(f"{self.media_player} is unavailable")
-        await self._wake(state.state)
+        await self._wake(state.state, self._person)
         await self.async_run_steps(service.steps, url, title, self.volumes.get(service.technical))
 
-    async def _wake(self, state: str) -> None:
-        """Wake the Apple TV. Always: asleep, it can still report "paused" (no power state)."""
-        try:
-            async with asyncio.timeout(STEP_TIMEOUT):
-                await self.hass.services.async_call(
-                    "media_player", "turn_on", {ATTR_ENTITY_ID: self.media_player}, blocking=True
-                )
-        except (HomeAssistantError, TimeoutError) as err:
-            _LOGGER.warning("Couldn't wake the Apple TV: %s", err)
-            return
-        if state == "playing":
-            return  # it was awake: nothing to wait for
-        for _ in range(30):  # wait (max 15 s) until the Apple TV reports it's awake
-            st = self.hass.states.get(self.media_player)
-            if st and st.state not in ("off", "standby"):
+    async def _wake(self, state: str, person: str | None = None) -> None:
+        """Wake the Apple TV. Always: asleep, it can still report "paused" (no power state).
+
+        From sleep, with people set up, the Apple TV shows "Who's watching?": wait until
+        it takes a press, then pick the person.
+        """
+        asleep = state in ASLEEP
+        for _ in range(WAKE_TRIES if asleep else 1):
+            try:
+                async with asyncio.timeout(STEP_TIMEOUT):
+                    await self.hass.services.async_call(
+                        "media_player", "turn_on", {ATTR_ENTITY_ID: self.media_player},
+                        blocking=True,
+                    )
+            except (HomeAssistantError, TimeoutError) as err:
+                _LOGGER.warning("Couldn't wake the Apple TV: %s", err)
+                return
+            if state == "playing":
+                return  # it was awake: nothing to wait for
+            if await self._until_awake(WAKE_TRY_WAIT if asleep else 15):
                 break
-            await asyncio.sleep(0.5)
+        else:
+            if asleep:
+                raise HomeAssistantError("The Apple TV didn't wake up")
+        if asleep and self.people:
+            await asyncio.sleep(self.profile_wait)
+            await self._pick_profile(person)
+            await asyncio.sleep(HOME_SETTLE)
+            return
         await asyncio.sleep(WAKE_SETTLE)
+
+    async def _until_awake(self, seconds: float) -> bool:
+        for _ in range(int(seconds * 2)):
+            st = self.hass.states.get(self.media_player)
+            if st and st.state not in ASLEEP:
+                return True
+            await asyncio.sleep(0.5)
+        return False
+
+    async def _pick_profile(self, person: str | None) -> None:
+        """On "Who's watching?": all the way left, then right to the person, then select."""
+        name = self.resolve(person) or self.viewer
+        await self._keys(_profile_keys(self.people, name), delay=PROFILE_KEY_DELAY)
+        if name:
+            self.set_viewer(name)
+
+    def _netflix_keys(self) -> list[str]:
+        """Netflix's own "Who's watching?": the profile of whoever this episode is for."""
+        return _profile_keys(self.netflix_profiles, self._person or self.viewer)
 
     async def async_run_steps(
         self, steps: tuple, url: str, title: str, volume: float | None = None
@@ -1019,7 +1211,7 @@ class UpNextManager:
                     await self._step(action, value, url, text, None)
                 await self._step("url", None, url, text, None)
             await asyncio.sleep(boot)
-            await self._keys(["select"])  # "Who's watching?" -> the profile
+            await self._keys(self._netflix_keys())  # "Who's watching?" -> the profile
             await asyncio.sleep(1.5)
             await self._keys(["up", "left"])  # top bar -> Search tab
             await asyncio.sleep(1.5)  # the app takes a moment to catch up
@@ -1083,6 +1275,17 @@ class UpNextManager:
                 {"message": message, "target": [self.announce_entity], "data": {"type": "tts"}},
                 blocking=False,
             )
+
+
+def _code(key: tuple[int, int]) -> str:
+    return f"S{key[0]:02d}E{key[1]:02d}"
+
+
+def _profile_keys(profiles: list[str], name: str | None) -> list[str]:
+    """Presses that pick `name` on a left-to-right profile screen (else the highlighted one)."""
+    if name and name in profiles:
+        return ["left"] * len(profiles) + ["right"] * profiles.index(name) + ["select"]
+    return ["select"]
 
 
 def _when(stamp: datetime) -> str:

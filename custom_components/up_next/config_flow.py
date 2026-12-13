@@ -18,8 +18,12 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
+    BooleanSelector,
     EntitySelector,
     EntitySelectorConfig,
+    NumberSelector,
+    NumberSelectorConfig,
+    NumberSelectorMode,
     SelectOptionDict,
     SelectSelector,
     SelectSelectorConfig,
@@ -31,13 +35,17 @@ from homeassistant.util import dt as dt_util
 from .api import Catalog, CatalogError, SearchResult, ShowData
 from .const import (
     CONF_ANNOUNCE,
+    CONF_AUTO_ADD,
     CONF_COUNTRY,
     CONF_IMDB_ID,
     CONF_JW_ID,
     CONF_LANGUAGE,
     CONF_LAST_WATCHED,
     CONF_MEDIA_PLAYER,
+    CONF_NETFLIX_PROFILES,
     CONF_NEXT_EPISODE,
+    CONF_PEOPLE,
+    CONF_PROFILE_WAIT,
     CONF_QUERY,
     CONF_REMOTE,
     CONF_RESULT,
@@ -46,6 +54,7 @@ from .const import (
     CONF_TITLE,
     DEFAULT_COUNTRY,
     DEFAULT_LANGUAGE,
+    DEFAULT_PROFILE_WAIT,
     DOMAIN,
     NAME,
     START_BEGINNING,
@@ -54,6 +63,7 @@ from .const import (
     START_LATEST,
     START_SEASON,
     SUBENTRY_SHOW,
+    parse_people,
 )
 from .manager import _date, _real_title, current_mode, last_watched_for
 from .services_catalog import SERVICES
@@ -93,6 +103,24 @@ def _main_schema(defaults: dict[str, Any]) -> vol.Schema:
             vol.Required(
                 CONF_LANGUAGE, default=defaults.get(CONF_LANGUAGE, DEFAULT_LANGUAGE)
             ): str,
+            vol.Optional(
+                CONF_PEOPLE,
+                description={"suggested_value": ", ".join(parse_people(defaults.get(CONF_PEOPLE)))},
+            ): TextSelector(),
+            vol.Required(
+                CONF_PROFILE_WAIT, default=defaults.get(CONF_PROFILE_WAIT, DEFAULT_PROFILE_WAIT)
+            ): NumberSelector(
+                NumberSelectorConfig(
+                    min=3, max=30, step=1, unit_of_measurement="s", mode=NumberSelectorMode.BOX
+                )
+            ),
+            vol.Optional(
+                CONF_NETFLIX_PROFILES,
+                description={
+                    "suggested_value": ", ".join(parse_people(defaults.get(CONF_NETFLIX_PROFILES)))
+                },
+            ): TextSelector(),
+            vol.Required(CONF_AUTO_ADD, default=defaults.get(CONF_AUTO_ADD, True)): BooleanSelector(),
         }
     )
 
@@ -102,6 +130,10 @@ def _clean(hass: HomeAssistant, data: dict[str, Any]) -> dict[str, Any]:
     data[CONF_COUNTRY] = data[CONF_COUNTRY].upper()
     data[CONF_LANGUAGE] = data[CONF_LANGUAGE].lower()
     data[CONF_REMOTE] = _remote_for(hass, data[CONF_MEDIA_PLAYER])
+    data[CONF_PEOPLE] = parse_people(data.get(CONF_PEOPLE))
+    data[CONF_NETFLIX_PROFILES] = parse_people(data.get(CONF_NETFLIX_PROFILES))
+    data[CONF_PROFILE_WAIT] = int(data.get(CONF_PROFILE_WAIT, DEFAULT_PROFILE_WAIT))
+    data[CONF_AUTO_ADD] = bool(data.get(CONF_AUTO_ADD, True))
     return data
 
 

@@ -236,6 +236,8 @@ class UpNextPanel extends HTMLElement {
       : s.status === "waiting" ? `<span class="badge">Caught up</span>` : "";
     const fin = n?.finale && s.status !== "finished" && !(s.hold === "auto" && !s.active)
       ? ` <span class="badge fin">${n.finale === "series" ? "Series finale" : "Season finale"}</span>` : "";
+    const who = (this._data.people || []).length && s.who && s.who !== "everyone"
+      ? ` <span class="badge who">${esc(s.who)}</span>` : "";
     const editing = this._editing === s.id;
     return `
       <div class="card ${s.id === nextId ? "next" : ""} ${s.active && !s.on_break ? "" : "held"}" data-id="${s.id}">
@@ -244,7 +246,7 @@ class UpNextPanel extends HTMLElement {
           <div class="rank">${i + 1}</div>
           ${this._posterLink(s.page, s.poster ? `<img class="poster" src="${esc(s.poster)}" alt="" loading="lazy">` : `<div class="poster ph"><ha-icon icon="mdi:television-classic"></ha-icon></div>`)}
           <div class="info">
-            <div class="name">${esc(s.title)} ${badge}${fin}</div>
+            <div class="name">${esc(s.title)} ${badge}${fin}${who}</div>
             <div class="line">${esc(s.short)}</div>
             <div class="meta">${[n?.title ? `“${esc(n.title)}”` : "", s.service ? esc(s.service) : "", s.last_watched ? `watched up to ${esc(s.last_watched)}` : ""].filter(Boolean).join(" · ")}</div>
           </div>
@@ -275,6 +277,15 @@ class UpNextPanel extends HTMLElement {
     return `<select class="ep" id="${id}">${eps.map((e) => `<option value="${e.key}" ${e.key === selected ? "selected" : ""}>${esc(e.label)}${e.out ? "" : ` (out ${esc(e.air_text || "later")})`}</option>`).join("")}</select>`;
   }
 
+  _whoRadios(name, current) {
+    const people = this._data.people || [];
+    if (!people.length) return "";
+    const opts = [["everyone", "Everyone"], ...people.map((p) => [p, p])];
+    return `<div class="ed-title">Whose list</div><div class="who-row">${opts.map(([k, label]) =>
+      `<label class="radio inline"><input type="radio" name="${name}" value="${esc(k)}" ${k === current ? "checked" : ""}> <span>${esc(label)}</span></label>`
+    ).join("")}</div>`;
+  }
+
   _holdRadios(name, current, s) {
     return HOLDS.map(([k, label, help]) => {
       let extra = "";
@@ -303,6 +314,7 @@ class UpNextPanel extends HTMLElement {
           <div>
             <div class="ed-title">When to watch</div>
             ${this._holdRadios("ed-hold", e.hold ?? s.hold, s)}
+            ${this._whoRadios("ed-who", e.who ?? s.who ?? "everyone")}
           </div>
         </div>
         <div class="ed-actions">
@@ -350,6 +362,7 @@ class UpNextPanel extends HTMLElement {
             <div>
               <div class="ed-title">When to watch</div>
               ${this._holdRadios("add-hold", a.hold, null)}
+              ${this._whoRadios("add-who", a.who ?? "everyone")}
             </div>
           </div>
           <div class="ed-actions">
@@ -367,6 +380,8 @@ class UpNextPanel extends HTMLElement {
     root.querySelectorAll("[data-grip]").forEach((g) => g.addEventListener("pointerdown", (ev) => this._dragStart(ev, g)));
     root.querySelectorAll("input[name=ed-mode]").forEach((r) => r.addEventListener("change", () => { this._edit.mode = r.value; this._render(); }));
     root.querySelectorAll("input[name=ed-hold]").forEach((r) => r.addEventListener("change", () => { this._edit.hold = r.value; }));
+    root.querySelectorAll("input[name=ed-who]").forEach((r) => r.addEventListener("change", () => { this._edit.who = r.value; }));
+    root.querySelectorAll("input[name=add-who]").forEach((r) => r.addEventListener("change", () => { this._adding.who = r.value; }));
     root.querySelectorAll("input[data-vol-on]").forEach((c) => c.addEventListener("change", () => {
       const v = (this._data.volumes || []).find((x) => x.service === c.dataset.volOn);
       this._setVolume(c.dataset.volOn, c.checked ? (v?.volume ?? 0.3) : null);
@@ -438,6 +453,9 @@ class UpNextPanel extends HTMLElement {
         }
         if (e.hold && e.hold !== show.hold) {
           await this._ws({ type: "up_next/set_hold", show_id: id, hold: e.hold });
+        }
+        if (e.who && e.who !== (show.who || "everyone")) {
+          await this._ws({ type: "up_next/set_who", show_id: id, who: e.who });
         }
         this._closeEditor();
         this._say("Saved");
@@ -530,6 +548,7 @@ class UpNextPanel extends HTMLElement {
         next: a.mode === "custom" ? a.next : null,
         list: a.list,
         hold: a.hold,
+        who: a.who || "everyone",
       });
       this._say(`Added ${a.picked.title}`);
       this._adding = null;
@@ -689,6 +708,9 @@ const STYLE = `
   .badge.warn, .warnt { color: var(--warning-color, #ff9800); }
   .badge.warn { background: rgba(255,152,0,.15); }
   .badge.fin { background: rgba(233,30,99,.16); color: #f48fb1; }
+  .badge.who { background: rgba(0,150,136,.18); color: #80cbc4; }
+  .who-row { display:flex; flex-wrap:wrap; gap: 0 16px; }
+  .radio.inline { padding: 4px 0; }
   .editor { padding: 4px 16px 14px 16px; border-top: 1px solid var(--divider-color); }
   .addbox { background: var(--card-background-color); border:1px solid var(--divider-color); border-radius: 12px; margin-bottom: 10px; padding: 12px 16px 14px; }
   .cols { display:grid; grid-template-columns: 1fr 1fr; gap: 0 24px; }
